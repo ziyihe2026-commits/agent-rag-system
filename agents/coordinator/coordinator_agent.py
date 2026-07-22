@@ -1,4 +1,13 @@
-"""协调型Agent - 分析用户问题，规划研究任务，分发给专家Agent"""
+"""协调型Agent - 分析用户问题，规划研究任务，分发给专家Agent
+
+【本次开发增强】v1.0.0-rag:
+- 支持接收 Planner 的子问题列表作为输入
+- 为每个子问题分配最合适的 Expert Agent
+- 模型参数从环境变量 OLLAMA_COORDINATOR_MODEL 读取
+"""
+import json
+import os
+import re
 from typing import Dict, Any, Optional, List, AsyncGenerator
 from agents.base.base_agent import BaseAgent
 from utils.logger import logger
@@ -7,7 +16,7 @@ from models.rag import AgentPlan
 
 class CoordinatorAgent(BaseAgent):
     """协调型Agent - 负责任务规划和分发"""
-    
+
     def __init__(
         self,
         model_name: Optional[str] = None,
@@ -17,7 +26,7 @@ class CoordinatorAgent(BaseAgent):
     ):
         """初始化协调型Agent。available_expert_types 为当前允许调度的专家（未禁用的子智能体）。"""
         super().__init__(
-            model_name=model_name or "deepseek-r1:8b",
+            model_name=model_name,
             base_url=base_url,
             system_prompt_override=system_prompt_override,
         )
@@ -28,10 +37,10 @@ class CoordinatorAgent(BaseAgent):
             from agents.workflow.agent_workflow import AgentWorkflow
 
             self._available_expert_types = list(AgentWorkflow.AGENT_MAP.keys())
-    
+
     def get_default_model(self) -> str:
         """获取默认模型名称"""
-        return "deepseek-r1:8b"
+        return os.getenv("OLLAMA_COORDINATOR_MODEL", "deepseek-r1:8b")
     
     def get_prompt(self) -> str:
         """获取系统提示词"""
@@ -92,15 +101,46 @@ class CoordinatorAgent(BaseAgent):
         try:
             # 1. 分析问题并规划任务
             logger.info(f"CoordinatorAgent: 开始分析问题 - {task[:50]}...")
-            
+
+            # ============================================================
+            # 【本次开发新增】检查 Planner 是否已提供子问题列表
+            # ============================================================
+            planner_sub_questions = context.get("sub_questions", []) if context else []
+            planner_reasoning = context.get("planner_reasoning", "") if context else ""
+            degradation_detected = context.get("degradation_detected", False) if context else False
+
             allowed_lines = "\n".join([f"- {a}" for a in self._available_expert_types])
             base_instructions = self.get_effective_prompt()
+
+            # 构建子问题相关的上下文
+            sub_q_context = ""
+            if planner_sub_questions:
+                sub_q_context = "\n**Planner 已拆解的子问题**：\n"
+                for sq in planner_sub_questions:
+                    if hasattr(sq, 'id'):
+                        deps = f" (依赖: {', '.join(sq.depends_on)})" if sq.depends_on else ""
+                        sub_q_context += f"  - [{sq.id}] {sq.text}{deps}\n"
+                    elif isinstance(sq, dict):
+                        deps_list = sq.get('depends_on', []) or []
+                        deps = f" (依赖: {', '.join(deps_list)})" if deps_list else ""
+                        sub_q_context += f"  - [{sq.get('id', '?')}] {sq.get('text', str(sq))}{deps}\n"
+                if planner_reasoning:
+                    sub_q_context += f"\nPlanner 拆解理由：{planner_reasoning}\n"
+                sub_q_context += "\n请围绕以上子问题分配专家Agent，为每个子问题匹配最合适的专家类型。\n"
+
+            degradation_warning = ""
+            if degradation_detected:
+                degradation_warning = (
+                    "\n⚠️ 检索降级警告：当前知识库检索已触发降级，部分资料不可用。"
+                    "请优先选择不依赖大规模检索的专家Agent。\n"
+                )
+
             planning_prompt = f"""{base_instructions}
 
 ---
 
 用户问题：{task}
-
+{sub_q_context}{degradation_warning}
 请分析这个问题，智能选择需要的专家Agent（只选择必要的，不要选择所有Agent），并说明每个Agent的具体任务。
 
 请严格按照以下JSON格式返回（不要添加任何其他文本）：

@@ -1,8 +1,15 @@
-"""Agent工作流编排 - 使用LangChain编排并行工作流"""
+"""Agent工作流编排 - 使用LangChain编排并行工作流
+
+【本次开发增强】v1.0.0-rag:
+- 四角色流水线: Planner → Coordinator → Expert → Summary
+- 简单问题跳过拆解和调度，直接交给 Expert
+- Planner/Coordinator/Summary 模型参数从环境变量读取
+"""
 from typing import Dict, Any, Optional, List, AsyncGenerator
 import asyncio
 import time
 import uuid
+import os
 from utils.logger import logger
 
 from agents.coordinator.coordinator_agent import CoordinatorAgent
@@ -16,6 +23,18 @@ from agents.experts.exercise_agent import ExerciseAgent
 from agents.experts.scientific_coding_agent import ScientificCodingAgent
 from agents.experts.critic_agent import CriticAgent
 from agents.experts.argument_analysis_agent import ArgumentAnalysisAgent
+
+# ============================================================
+# 【本次开发新增】Planner Agent 导入
+# ============================================================
+try:
+    from agents.planner.planner_agent import PlannerAgent, QueryDecomposition, SubQuestion
+    _PLANNER_AVAILABLE = True
+except ImportError:
+    _PLANNER_AVAILABLE = False
+    PlannerAgent = None       # type: ignore
+    QueryDecomposition = None  # type: ignore
+    SubQuestion = None        # type: ignore
 
 
 async def get_agent_config(agent_type: str) -> Dict[str, Optional[str]]:
@@ -52,9 +71,38 @@ class AgentWorkflow:
         """初始化工作流编排器"""
         # Coordinator将在execute_workflow中初始化（需要异步加载配置）
         self.coordinator = None
-        self.expert_agents = {}  # 专家Agent实例缓存
+        self.planner = None          # 【本次开发新增】Planner 实例
+        self.expert_agents = {}      # 专家Agent实例缓存
         self._agent_configs_cache = {}  # Agent配置缓存
         self._enabled_expert_types: List[str] = []
+        self._planner_initialized = False  # 【新增】
+
+    async def _init_planner(self, generation_config: Optional[Dict[str, Any]] = None):
+        """【本次开发新增】初始化 Planner Agent"""
+        if self.planner is not None and self._planner_initialized:
+            return
+
+        model_name = None
+        if generation_config:
+            model_name = generation_config.get("llm_model")
+
+        if not model_name:
+            # 从环境变量读取 Planner 专用模型
+            model_name = os.getenv("PLANNER_MODEL", None)
+
+        try:
+            if _PLANNER_AVAILABLE:
+                self.planner = PlannerAgent(model_name=model_name)
+                self._planner_initialized = True
+                logger.info(f"AgentWorkflow: Planner 初始化完成 — 模型: {self.planner.model_name}")
+            else:
+                logger.warning("AgentWorkflow: PlannerAgent 不可用，跳过问题拆解阶段")
+                self.planner = None
+                self._planner_initialized = True
+        except Exception as e:
+            logger.warning(f"AgentWorkflow: Planner 初始化失败: {e}，将跳过问题拆解")
+            self.planner = None
+            self._planner_initialized = True
     
     async def _init_coordinator(self, generation_config: Optional[Dict[str, Any]] = None):
         """初始化协调型Agent（异步加载配置）"""
@@ -134,22 +182,165 @@ class AgentWorkflow:
             包含Agent结果和状态的字典
         """
         try:
-            # 0. 初始化协调型Agent（异步加载配置）
+            # 0. 初始化 Planner + Coordinator（异步加载配置）
             generation_config = context.get("generation_config") if context else None
+            await self._init_planner(generation_config)
             await self._init_coordinator(generation_config)
+
+            run_id = str(uuid.uuid4())
+
+            # ============================================================
+            # 【本次开发新增】Phase 1: Planner — 问题拆解
+            # ============================================================
+            decomposition = None
+            degradation_detected = context.get("degradation_detected", False) if context else False
+
+            if self.planner is not None:
+                logger.info(f"AgentWorkflow Phase 1/4 [planning]: Planner 开始拆解 — {query[:50]}...")
+
+                if stream:
+                    yield {
+                        "type": "phase_change",
+                        "run_id": run_id,
+                        "phase": "planning",
+                        "progress_pct": 5,
+                        "status": "running",
+                        "message": "Planner 正在分析问题复杂度...",
+                    }
+
+                try:
+                    planner_context = {
+                        "retrieval_degraded": degradation_detected,
+                        "degradation_level": context.get("degradation_level", 0) if context else 0,
+                        "retrieval_results": context.get("retrieval_results", []) if context else [],
+                    }
+                    decomposition = await self.planner.decompose(query, planner_context)
+
+                    if stream:
+                        yield {
+                            "type": "phase_change",
+                            "run_id": run_id,
+                            "phase": "planning",
+                            "progress_pct": 10,
+                            "status": "completed",
+                            "message": f"问题拆解完成: {'复杂' if decomposition.is_complex else '简单'}问题",
+                            "decomposition": {
+                                "is_complex": decomposition.is_complex,
+                                "sub_questions_count": len(decomposition.sub_questions),
+                                "reasoning": decomposition.reasoning,
+                                "degradation_detected": decomposition.degradation_detected,
+                            },
+                        }
+                except Exception as e:
+                    logger.warning(f"Planner 拆解失败: {e}，回退为简单模式")
+                    decomposition = QueryDecomposition(
+                        original_query=query,
+                        is_complex=False,
+                        reasoning=f"Planner 失败: {str(e)}"
+                    )
+
+                # ============================================================
+                # 【本次开发新增】简单问题快速通道：跳过 Coordinator，直接 Expert
+                # ============================================================
+                if decomposition and not decomposition.is_complex:
+                    logger.info(f"AgentWorkflow: 简单问题，跳过 Coordinator/多Agent 调度，直接回答")
+
+                    if stream:
+                        yield {
+                            "type": "phase_change",
+                            "run_id": run_id,
+                            "phase": "executing",
+                            "progress_pct": 15,
+                            "status": "running",
+                            "message": "简单问题：直接调用 Expert 回答...",
+                        }
+
+                    # 直接用概念解释或文档检索 Agent 回答
+                    simple_agent_type = "concept_explanation"
+                    try:
+                        agent = await self._get_expert_agent(simple_agent_type, generation_config)
+                        if agent:
+                            ctx = dict(context or {})
+                            ctx["query"] = query
+                            ctx["run_id"] = run_id
+                            ctx["degradation_detected"] = degradation_detected
+
+                            agent_result = await self._execute_expert_agent(
+                                agent, simple_agent_type, query, ctx, stream=False
+                            )
+
+                            if stream:
+                                yield {
+                                    "type": "agent_status",
+                                    "run_id": run_id,
+                                    "agent_type": simple_agent_type,
+                                    "status": "completed" if not agent_result.get("error") else "error",
+                                    "progress": 100,
+                                }
+                                if not agent_result.get("error"):
+                                    yield {
+                                        "type": "agent_result",
+                                        "run_id": run_id,
+                                        "agent_type": simple_agent_type,
+                                        "content": agent_result.get("content", ""),
+                                        "sources": agent_result.get("sources", []),
+                                        "evidence": agent_result.get("evidence", []),
+                                        "confidence": agent_result.get("confidence", 0.5),
+                                    }
+
+                            yield {
+                                "type": "complete",
+                                "run_id": run_id,
+                                "agent_results": [agent_result],
+                                "selected_agents": [simple_agent_type],
+                                "is_simple_query": True,
+                                "decomposition": {
+                                    "is_complex": False,
+                                    "reasoning": decomposition.reasoning,
+                                },
+                                "total_agents": 1,
+                                "successful_agents": 1 if not agent_result.get("error") else 0,
+                            }
+                            return
+                    except Exception as e:
+                        logger.error(f"简单问题直接回答失败: {e}，回退到正常流程", exc_info=True)
+
+            # ============================================================
+            # Phase 2: Coordinator — 任务调度（复杂问题）
+            # ============================================================
+            if stream:
+                yield {
+                    "type": "phase_change",
+                    "run_id": run_id,
+                    "phase": "coordinating",
+                    "progress_pct": 15,
+                    "status": "running",
+                    "message": "Coordinator 正在调度专家Agent...",
+                }
             
             # 1. 协调Agent规划任务
-            logger.info(f"AgentWorkflow: 开始规划任务 - {query[:50]}...")
-            
+            logger.info(f"AgentWorkflow Phase 2/4 [coordinating]: Coordinator 开始调度 — {query[:50]}...")
+
             planning_context = context or {}
             planning_context["query"] = query
-            
+
+            # ============================================================
+            # 【本次开发新增】传入 Planner 拆解结果给 Coordinator
+            # ============================================================
+            if decomposition and decomposition.is_complex:
+                planning_context["sub_questions"] = [
+                    {"id": sq.id, "text": sq.text, "depends_on": sq.depends_on, "priority": sq.priority}
+                    for sq in decomposition.sub_questions
+                ]
+                planning_context["planner_reasoning"] = decomposition.reasoning
+                planning_context["degradation_detected"] = decomposition.degradation_detected
+
             selected_agents_from_coordinator = None
             agent_tasks = {}
             dependencies = {}
             parallel_groups = []
             planning_reasoning = ""
-            run_id = str(uuid.uuid4())
+            run_id = run_id  # 使用已生成的 run_id
             
             async for planning_result in self.coordinator.execute(
                 task=query,
@@ -229,6 +420,19 @@ class AgentWorkflow:
             
             logger.info(f"AgentWorkflow: 将执行 {len(agent_types)} 个专家Agent: {agent_types}")
             
+            # ============================================================
+            # Phase 3: Expert 执行（复杂问题）
+            # ============================================================
+            if stream:
+                yield {
+                    "type": "phase_change",
+                    "run_id": run_id,
+                    "phase": "executing",
+                    "progress_pct": 25,
+                    "status": "running",
+                    "message": f"正在执行 {len(agent_types)} 个专家Agent...",
+                }
+
             # 3. 顺序执行专家Agent（以便前端可以实时显示进度）
             expert_context = context or {}
             expert_context["query"] = query
@@ -237,6 +441,16 @@ class AgentWorkflow:
                 expert_context["agent_tasks"] = agent_tasks
             expert_context["run_id"] = run_id
             expert_context["dependencies"] = dependencies
+
+            # ============================================================
+            # 【本次开发新增】传递 Planner 拆解结果 + 检索降级标记
+            # ============================================================
+            if decomposition:
+                expert_context["sub_questions"] = [
+                    {"id": sq.id, "text": sq.text, "depends_on": sq.depends_on, "priority": sq.priority}
+                    for sq in decomposition.sub_questions
+                ]
+                expert_context["degradation_detected"] = decomposition.degradation_detected
             
             agent_results = []
             
@@ -441,7 +655,34 @@ class AgentWorkflow:
                             "dependencies": dependencies.get(agent_type, []),
                         }
             
+            # ============================================================
+            # Phase 4: Summary — 结果融合（复杂问题）
+            # ============================================================
+            if stream:
+                yield {
+                    "type": "phase_change",
+                    "run_id": run_id,
+                    "phase": "summarizing",
+                    "progress_pct": 85,
+                    "status": "running",
+                    "message": "正在汇总专家结果...",
+                }
+
             # 5. 返回所有结果
+            # 【本次开发增强】附加 Planner 拆解信息 + 未覆盖问题检测
+            uncovered = []
+            if decomposition and decomposition.sub_questions:
+                all_content = " ".join([
+                    r.get("content", "")[:300]
+                    for r in agent_results
+                    if not r.get("error")
+                ]).lower()
+                for sq in decomposition.sub_questions:
+                    sq_text = sq.text.lower()
+                    keywords = sq_text.split()[:5]
+                    if not any(kw.lower() in all_content for kw in keywords if len(kw) > 2):
+                        uncovered.append(sq.id)
+
             yield {
                 "type": "complete",
                 "run_id": run_id,
@@ -454,9 +695,21 @@ class AgentWorkflow:
                     "agent_results": agent_results,
                     "dependencies": dependencies,
                     "parallel_groups": execution_groups,
+                    "decomposition": {
+                        "is_complex": decomposition.is_complex if decomposition else False,
+                        "sub_questions": [
+                            {"id": sq.id, "text": sq.text}
+                            for sq in (decomposition.sub_questions if decomposition else [])
+                        ],
+                        "reasoning": decomposition.reasoning if decomposition else "",
+                    } if decomposition else None,
+                    "uncovered_questions": uncovered,  # 【新增】
                 },
                 "total_agents": len(agent_types),
-                "successful_agents": len([r for r in agent_results if not r.get("error")])
+                "successful_agents": len([r for r in agent_results if not r.get("error")]),
+                "uncovered_questions": uncovered,  # 【新增】
+                "degradation_detected": decomposition.degradation_detected if decomposition else False,  # 【新增】
+                "phases": ["planning", "coordinating", "executing", "summarizing"],  # 【新增】
             }
         
         except Exception as e:
