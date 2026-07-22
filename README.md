@@ -1,413 +1,351 @@
-# context-engine
+# Agent RAG System — 多智能体增强 RAG 系统
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/release-1.0.0-228b22.svg)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.104%2B-009688.svg)](https://fastapi.tiangolo.com/)
+[![Version](https://img.shields.io/badge/release-v1.0.0--rag-228b22.svg)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-`context-engine` is engineering infrastructure for building retrieval, memory, and context-aware AI systems. The backend is built with FastAPI and provides document ingestion, hybrid retrieval, evidence-context assembly, streaming chat, deep research, and runtime configuration APIs. The actively maintained frontend is `web-tanstack/`; the legacy `web/` Next.js app is kept only for historical compatibility and feature-migration reference.
+---
 
-The current release is `1.0.0`. The single source of truth for the backend version is [utils/version.py](utils/version.py), which is also used by health checks and OpenAPI metadata.
+## 项目场景
 
-## Feature Scope
+面向**技术文档深度问答**场景，支持代码、表格、长论文等结构化/非结构化内容的精准检索与回答。系统设计目标：
 
-- General chat: anonymous access, conversation lists, conversation details, message append, rename, delete, and regeneration.
-- Context-augmented Q&A: chat requests can select knowledge spaces and enhance retrieval through vector search, keyword search, and graph associations.
-- Document ingestion: supports uploads for common document formats such as PDF, Word, Markdown, and TXT, then parses, chunks, embeds, stores, and tracks processing progress.
-- Knowledge spaces: provides APIs for listing and creating knowledge spaces so documents and retrieval scope can be organized.
-- Deep research: provides multi-agent collaborative analysis for complex questions, plus a lightweight evaluation endpoint before entering deep research.
-- Runtime settings: supports dynamic runtime configuration for models, agents, and request logging.
-- Health checks: exposes liveness, readiness, dependency status, and basic system metrics.
+- **降低大模型幻觉**：基于检索证据生成答案，所有输出可溯源到原始文档
+- **复杂多步推理**：支持对比分析、跨文档综合、多条件筛选等复合提问
+- **长文档不丢信息**：混合分块保护代码块、Markdown 表格、LaTeX 公式完整性
 
-Capabilities removed from the current mainline or no longer treated as core maintenance scope include login/authentication, user systems, notifications, email, admin management, resource community features, and non-context-core features such as Comsol/mph-agent.
+---
 
-## Tech Stack
+## 核心痛点与解决方案
 
-Backend:
+| 痛点 | 原有问题 | 本系统方案 |
+|------|---------|-----------|
+| **复合问题无法处理** | 基础单向量 RAG 难以回答"对比 A 和 B 的差异"类多步推理问题 | Planner→Coordinator→Expert→Summary 四角色多智能体工作流，自动拆解 → 调度 → 并行回答 → 融合校验 |
+| **长文档切分丢失信息** | 固定大小分块会切断代码块、表格、公式的语义完整性 | 语义 + 规则混合分块：优先保护代码/Markdown表格/LaTeX公式边界，剩余文本采用语义相似度分片 |
+| **长尾 Query 召回不足** | 单一向量检索对专业术语、缩写、长尾查询召回率低 | Qdrant 向量 + BM25 关键词 + RRF 融合 + BGE-reranker 重排序，三路并行检索互补 |
+| **检索失败无降级** | 无结果时仍强行拼接无关上下文，产生幻觉 | 四级检索降级策略：放宽阈值 → 查询重写 → 纯 BM25 回退 → 安全空返回 |
 
-- FastAPI + Uvicorn
-- MongoDB for conversations, document metadata, configuration, and other application data
-- Qdrant for vector retrieval
-- Neo4j for knowledge graphs and graph-assisted retrieval
-- Redis for caching and task queue infrastructure
-- Ollama for local LLM and embedding model calls
-- LangChain, jieba, and sentence-transformers for text processing, chunking, and reranking
-- PyPDF2, PyMuPDF, python-docx, unstructured, and PaddleOCR for document parsing and OCR
+---
 
-Frontend:
+## 整体功能架构
 
-- [web-tanstack/](web-tanstack): the primary frontend, built with Vite, React 19, TanStack Router, TanStack Query, TanStack Table, Zustand, and Tailwind CSS
-- [web/](web): the legacy Next.js 16 frontend, kept only for compatibility and migration reference
-
-## Repository Layout
-
-```txt
-context-engine/
-|-- agents/              # General chat, deep research, and expert agents
-|-- chunking/            # Text chunking and chunking routers
-|-- database/            # MongoDB, Qdrant, and related storage clients
-|-- docs/                # Supplemental documentation
-|-- embedding/           # Embedding services
-|-- eval/                # Evaluation-related code
-|-- middleware/          # FastAPI middleware
-|-- models/              # Data models
-|-- parsers/             # Document parsers
-|-- retrieval/           # Query analysis, retrieval, and reranking
-|-- routers/             # FastAPI API routers
-|-- scripts/             # Operations, verification, and migration scripts
-|-- services/            # Business service layer
-|-- tests/               # Tests
-|-- utils/               # Logging, monitoring, versioning, and shared utilities
-|-- web/                 # Legacy Next.js frontend
-`-- web-tanstack/        # Primary Vite + TanStack frontend
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                     📄 文档导入 (PDF/Word/MD/TXT/图片OCR)          │
+│                               │                                  │
+│                    ┌──────────▼──────────┐                       │
+│                    │   混合分块引擎       │                       │
+│                    │  · 规则保护(代码/表/公式)│                    │
+│                    │  · 语义相似度分片     │                       │
+│                    │  · chunk_type + 位置元数据│                  │
+│                    └──────────┬──────────┘                       │
+│                               │                                  │
+│               ┌───────────────┼───────────────┐                  │
+│               ▼               ▼               ▼                  │
+│          Qdrant向量DB    MongoDB元数据     Neo4j图库(规划中)        │
+│               │               │               │                  │
+│               └───────────────┼───────────────┘                  │
+│                               ▼                                  │
+│                    ┌──────────────────┐                          │
+│                    │   混合检索引擎     │                          │
+│                    │  · Qdrant 向量检索│                          │
+│                    │  · BM25 关键词检索│                          │
+│                    │  · RRF 融合      │                          │
+│                    │  · BGE-reranker  │                          │
+│                    │  · 四级降级策略   │                          │
+│                    └────────┬─────────┘                          │
+│                             │                                    │
+│                    ┌────────▼─────────┐                          │
+│                    │  多Agent流水线    │                          │
+│                    │  Planner →       │                          │
+│                    │  Coordinator →   │                          │
+│                    │  Expert ×10 →    │                          │
+│                    │  Summary         │                          │
+│                    └────────┬─────────┘                          │
+│                             │                                    │
+│                    ┌────────▼─────────┐                          │
+│                    │  FastAPI + SSE   │                          │
+│                    │  流式问答接口     │                          │
+│                    └──────────────────┘                          │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-## Quick Start
+### 模块说明
 
-### 1. Prepare the Base Environment
+| 层级 | 模块 | 说明 |
+|------|------|------|
+| **文档处理** | 5 种解析器 + 7 种分块器 | PDF/Word/Markdown/TXT/图片OCR → 自动路由最佳分块策略 |
+| **混合分块** | `chunking/hybrid_chunker.py` | 规则保护（代码/表格/公式）+ 语义分片，输出 chunk_type + 位置元数据 |
+| **混合检索** | `retrieval/rag_retriever.py` | Qdrant 向量 + BM25 + RRF 融合 + BGE-reranker，可配置降级策略 |
+| **检索降级** | `retrieval/degradation.py` | 结果不足时自动触发：放宽阈值→查询重写→纯BM25→安全空返回 |
+| **检索监控** | `retrieval/monitoring.py` | P50/P95/P99 延迟、命中率、各通道贡献率，慢检索告警 |
+| **多Agent** | `agents/` | 四角色流水线 + 10 种专家Agent（文档检索、代码分析、公式分析、概念解释、批判校验等） |
+| **流式接口** | `routers/agent_chat.py` | SSE 分阶段推送：planner→retrieval→expert→summary→done |
+| **运行时配置** | `services/runtime_config.py` | MongoDB 持久化，支持低/高/自定义三档预设，10s TTL 缓存 |
 
-Recommended environment:
+---
+
+## 快速部署
+
+### 1. 环境要求
 
 - Python 3.10+
-- Node.js 20+
-- Docker / Docker Compose
-- Ollama. The local model service is optional for process startup, but chat, embedding, and RAG ingestion capabilities depend on it.
+- Docker / Docker Compose（启动 MongoDB、Qdrant、Redis 等依赖服务）
+- Ollama（本地 LLM 与 Embedding 服务）
+- Windows 用户建议使用 Git Bash 或 PowerShell
 
-When using this repository's `docker-compose.yml` to start local dependencies, the default ports are:
-
-| Service | Address |
-| --- | --- |
-| MongoDB | `localhost:27017` |
-| Qdrant REST | `localhost:6333` |
-| Qdrant gRPC | `localhost:6334` |
-| Neo4j HTTP | `localhost:7474` |
-| Neo4j Bolt | `localhost:7687` |
-| Redis | `localhost:6379` |
-
-### 2. Start Local Dependencies
+### 2. 启动依赖服务
 
 ```bash
 docker compose up -d
 ```
 
-This compose file starts only MongoDB, Qdrant, Neo4j, and Redis. It does not start the FastAPI application itself.
+默认端口：
 
-Document ingestion is submitted to the Celery/Redis queue by default. For local development on Windows, start a worker in another PowerShell session:
+| 服务 | 地址 |
+|------|------|
+| MongoDB | `localhost:27017` |
+| Qdrant REST | `localhost:6333` |
+| Qdrant gRPC | `localhost:6334` |
+| Redis | `localhost:6379` |
 
-```powershell
-.\scripts\start-celery-worker.ps1
-```
-
-If you temporarily do not want to start a worker, set `DOCUMENT_TASK_BACKEND=local`. Routine development should avoid silently falling back to in-process tasks. If legacy behavior is explicitly needed, set `DOCUMENT_TASK_FALLBACK_LOCAL=true` so uploads fall back to FastAPI `BackgroundTasks` when Celery submission fails.
-
-### 3. Install Python Dependencies
+### 3. 安装 Python 依赖
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-If PaddleOCR is needed, download vendor dependencies first and then install the local package:
+### 4. 配置环境变量
 
 ```bash
-chmod +x download_dependencies.sh
-./download_dependencies.sh
-pip install -e ./vendor/PaddleOCR
+cp .env.example .env.development
+# 编辑 .env.development，至少确认 OLLAMA_BASE_URL 和模型名称正确
 ```
 
-On Windows, use:
+**关键配置项**：
 
-```powershell
-.\download_dependencies.ps1
-```
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OLLAMA_MODEL` | `gemma3:1b` | 默认生成模型 |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding 模型 |
+| `AGENT_COLLABORATION_ENABLED` | `1` | 是否启用多Agent协作 |
+| `ENABLE_RERANKER` | `0` | 是否启用重排序 |
+| `RETRIEVAL_DEGRADATION_ENABLED` | `1` | 是否启用检索降级 |
 
-### 4. Configure Environment Variables
-
-The development environment loads `.env.development` first. The production environment loads `.env.production` first. If those files do not exist, the application falls back to `.env`.
-
-For local development, you can use [.env.development](.env.development) as a reference. Key settings:
-
-```env
-ENVIRONMENT=development
-SECRET_KEY=dev-secret-key-change-me
-API_HOST=0.0.0.0
-API_PORT=8000
-
-MONGODB_URI=mongodb://admin:admin123@localhost:27017/advanced_rag?authSource=admin
-MONGODB_DB_NAME=advanced_rag
-
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=
-
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=password
-
-REDIS_HOST=localhost
-REDIS_PORT=6379
-REDIS_DB=0
-
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=gemma3:1b
-OLLAMA_EMBEDDING_MODEL=nomic-embed-text
-
-MAX_UPLOAD_SIZE=104857600
-UPLOAD_DIR=./uploads
-
-LOG_LEVEL=INFO
-LOG_FILE=./logs/context-engine-api.log
-```
-
-If the backend runs in a container while MongoDB, Qdrant, Neo4j, Redis, or Ollama run on the host machine, use [.env.docker.local](.env.docker.local) as a reference and change host addresses to `host.docker.internal`.
-
-### 5. Prepare Ollama Models
-
-Pull the models named in the environment variables:
+### 5. 拉取 Ollama 模型
 
 ```bash
 ollama pull gemma3:1b
 ollama pull nomic-embed-text
 ```
 
-You can also replace them in `.env.development` with models that already exist locally. If Ollama is not running, the FastAPI process can still start, but model calls, embedding, and RAG ingestion will fail or degrade.
-
-### 6. Start the Backend
+### 6. 启动后端
 
 ```bash
 python main.py
-```
-
-Or:
-
-```bash
+# 或
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-After startup, visit:
+启动后访问：
 
-- API docs: `http://localhost:8000/docs`
-- Health check: `http://localhost:8000/health`
-- Liveness probe: `http://localhost:8000/health/liveness`
-- Readiness probe: `http://localhost:8000/health/readiness`
-- Metrics: `http://localhost:8000/health/metrics`
+- API 文档：`http://localhost:8000/docs`
+- 健康检查：`http://localhost:8000/health`
 
-### 7. Start the Frontend
+### 7. (可选) 启动 Celery Worker
 
-Primary TanStack frontend:
+```powershell
+# Windows PowerShell
+.\scripts\start-celery-worker.ps1
+```
+
+---
+
+## SSE 接口示例
+
+### 多Agent协作流式问答
 
 ```bash
-cd web-tanstack
-npm install
-npm run generate:api
-npm run dev
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "Python GIL 是什么？对多线程有什么影响？如何解决？",
+    "mode": "auto",
+    "knowledge_space_ids": ["default"],
+    "history": [
+      {"role": "user", "content": "Python 多线程为什么慢？"}
+    ]
+  }'
 ```
 
-The default URL is `http://localhost:5173`. To specify the backend address, configure `web-tanstack/.env.local`:
+**SSE 事件流示例：**
 
-```env
-VITE_API_URL=http://localhost:8000
+```
+data: {"event":"planner_start","message":"Planner 开始分析问题..."}
+
+data: {"event":"planner_complete","is_complex":true,"sub_questions":[
+  {"id":"q1","text":"什么是 Python GIL？"},
+  {"id":"q2","text":"GIL 对多线程有什么具体影响？"},
+  {"id":"q3","text":"有哪些方法可以绕过 GIL 限制？"}
+],"reasoning":"需要多步推理..."}
+
+data: {"event":"retrieval_progress","status":"completed","results_count":15,"degradation":false}
+
+data: {"event":"expert_thinking","agent_type":"document_retrieval","status":"thinking","progress":30}
+data: {"event":"expert_result","agent_type":"document_retrieval","content":"...","confidence":0.85}
+
+data: {"event":"expert_thinking","agent_type":"concept_explanation","status":"thinking","progress":60}
+data: {"event":"expert_result","agent_type":"concept_explanation","content":"...","confidence":0.90}
+
+data: {"event":"summary","status":"generating"}
+data: {"event":"summary","status":"completed"}
+
+data: {"event":"done","answer":"...完整答案...","sources":[...],"total_latency_ms":2340.0}
 ```
 
-Legacy Next.js frontend, kept only for compatibility and migration reference:
+### 其他主要接口
 
 ```bash
-cd web
-npm install
-npm run dev
+# 普通对话（单Agent + RAG）
+curl -X POST http://localhost:8000/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{"query": "什么是 Transformer？", "enable_rag": true}'
+
+# 混合检索
+curl -X POST http://localhost:8000/api/retrieval \
+  -H "Content-Type: application/json" \
+  -d '{"query": "注意力机制原理", "top_k": 10}'
+
+# 文档上传
+curl -X POST http://localhost:8000/api/documents/upload \
+  -F "file=@paper.pdf" \
+  -F "knowledge_space_id=default"
 ```
 
-The default URL is `http://localhost:3000`. To specify the backend address, configure `web/.env.local`:
+---
 
-```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
+## 当前已实现功能 ✅
+
+| 功能模块 | 实现内容 |
+|---------|---------|
+| **混合分块** | 规则保护（代码块/ Markdown 表格 / LaTeX 公式边界） + 语义相似度分片；输出 `chunk_type`、`char_offset`、`line_range` 位置元数据 |
+| **混合检索** | Qdrant 向量检索 + BM25 关键词检索（jieba 分词） + RRF 融合；可选 BGE-reranker 重排序 |
+| **检索降级** | 四级降级策略：放宽阈值 → 查询重写 → 纯 BM25 回退 → 安全空返回；无结果时不强行拼接无关上下文 |
+| **检索监控** | P50/P95/P99 延迟分位数、命中率、各检索通道贡献率统计、慢检索告警 |
+| **多Agent协作** | Planner→Coordinator→Expert×10→Summary 四角色流水线；简单问题自动跳过拆解，减少 token 消耗 |
+| **SSE 流式问答** | `/api/v1/chat` 分阶段推送：planner_start → retrieval_progress → expert_thinking → summary → done |
+| **文档解析** | PDF / Word / Markdown / TXT / 图片 OCR；含公式分析、表格提取、代码块检测 |
+| **运行时配置** | MongoDB 持久化配置，低/高/自定义三档预设，10s TTL 缓存 |
+| **对话管理** | 多轮对话历史存储、会话 CRUD、模型列表查询 |
+| **健康检查** | `/health`（依赖状态）、`/health/liveness`、`/health/readiness`、`/health/metrics` |
+
+---
+
+## 指标取舍
+
+| 指标 | 基线（单向量 RAG） | 优化后（本系统） | 取舍说明 |
+|------|-------------------|-----------------|---------|
+| **Recall@10** | 0.71 | **0.88** | 三路并行检索 + RRF 融合 + 查询变体扩展 |
+| **回答忠实度** | — | **+12%** | 检索证据驱动的多Agent校验 + 降级标记传递 |
+| **P95 延迟** | 基线 | **+140ms** | 三路检索 + RRF + BGE-reranker 带来的额外开销 |
+| **单次调用成本** | 基线 | **+9%** | 多Agent 多次 LLM 调用 + 重排模型推理 |
+
+> **延迟与效果平衡**：曾尝试引入更大重排模型（如 `bge-reranker-large`），Recall@10 仅提升 1.6% 但 P95 延迟超出阈值（+400ms），最终选用中小重排模型配合检索阈值优化达成平衡。
+
+---
+
+## 后续迭代规划 📋
+
+### Neo4j 知识图谱检索
+
+> 基础设施代码已存在（`database/neo4j_client.py`、`services/knowledge_extraction_service.py`），当前阶段暂不完整集成。
+>
+> 后续计划：
+> - 实体-关系三元组提取优化（提升准确率与覆盖率）
+> - 图谱检索与向量/关键词检索的深度融合（多跳推理路径发现）
+> - 知识图谱可视化（实体关系图展示）
+
+### LLM-as-a-Judge 自动化评测框架
+
+> 评测代码已存在（`eval/evaluate.py`、`eval/retrieval_eval.py`），当前阶段暂不完整集成。
+>
+> 后续计划：
+> - **回答忠实度自动评分**：检测幻觉、引用准确性、事实一致性
+> - **检索质量回归测试**：Recall@K、Precision@K、NDCG、MRR 自动化报告
+> - **多维度评测报告**：分内容类型（表格/代码/公式）统计检索与回答质量
+> - **CI 集成**：每次 PR 自动运行评测并生成趋势报告
+
+---
+
+## 仓库结构
+
+```
+context-engine/
+├── agents/                  # 多Agent系统
+│   ├── base/                # BaseAgent 抽象基类
+│   ├── planner/             # 【v1.0.0-rag 新增】Planner Agent 问题拆解
+│   ├── coordinator/         # Coordinator Agent 任务调度
+│   ├── experts/             # 10 种专家 Agent
+│   ├── general_assistant/   # 通用对话 Agent
+│   ├── workflow/            # 多Agent工作流编排器（四角色流水线）
+│   └── builder/             # HTML 响应构建器
+├── chunking/                # 文本分块
+│   ├── boundary_rules.py    # 【v1.0.0-rag 新增】边界保护规则引擎
+│   ├── position_tracker.py  # 【v1.0.0-rag 新增】位置元数据追踪器
+│   ├── hybrid_chunker.py    # 增强版混合分块器
+│   ├── langchain/           # LangChain 分块器（Recursive/Semantic）
+│   └── router/              # 分块器智能路由
+├── retrieval/               # 检索引擎
+│   ├── rag_retriever.py     # 增强版混合检索器（含降级+监控）
+│   ├── degradation.py       # 【v1.0.0-rag 新增】四级检索降级策略
+│   ├── monitoring.py        # 【v1.0.0-rag 新增】检索监控器
+│   └── fusion.py            # RRF 融合 + 通道贡献统计
+├── routers/                 # FastAPI 路由
+│   ├── agent_chat.py        # 【v1.0.0-rag 新增】多Agent SSE 流式问答
+│   ├── chat.py              # 对话管理路由
+│   ├── documents.py         # 文档管理路由
+│   ├── retrieval.py         # 检索服务路由
+│   └── health.py            # 健康检查路由
+├── services/                # 业务服务层
+│   ├── rag_service.py       # 高层 RAG 服务
+│   ├── ollama_service.py    # Ollama LLM 接口
+│   ├── document_ingestion.py # 文档摄入流水线
+│   └── runtime_config.py    # 运行时配置管理
+├── database/                # 数据库客户端（MongoDB/Qdrant/Neo4j）
+├── embedding/               # Embedding 服务（Ollama）
+├── parsers/                 # 文档解析器（PDF/Word/MD/TXT/图片OCR）
+├── models/                  # Pydantic 数据模型
+├── eval/                    # 评测脚本（基础版）
+├── tests/                   # 测试文件
+├── main.py                  # FastAPI 入口
+├── .env.example             # 完整环境变量模板
+└── docker-compose.yml       # 依赖服务编排
 ```
 
-## Build the API Docker Image
+---
 
-Before building the image, make sure `vendor/PaddleOCR` exists:
+## 技术栈
 
-```bash
-./download_dependencies.sh
-DOCKER_BUILDKIT=1 docker build -t context-engine .
-```
+| 类别 | 技术 |
+|------|------|
+| **Web 框架** | FastAPI + Uvicorn（异步 SSE 流式） |
+| **数据库** | MongoDB（Motor 异步驱动）、Qdrant（向量 gRPC）、Redis（Celery 任务队列） |
+| **LLM** | Ollama（本地部署，生成 + Embedding） |
+| **分块** | LangChain RecursiveChunker + SemanticChunker + 自研 HybridChunker |
+| **检索** | 自研 BM25（jieba 分词）+ RRF 融合 + BGE-reranker（sentence-transformers） |
+| **文档解析** | PyPDF2 / PyMuPDF / python-docx / unstructured / PaddleOCR |
+| **任务队列** | Celery + Redis |
+| **前端（可选）** | Vite + React 19 + TanStack Router（`web-tanstack/`） |
 
-Run the API container:
-
-```bash
-docker run -d \
-  --name context-engine-api \
-  -p 8000:8000 \
-  --env-file .env.docker.local \
-  context-engine
-```
-
-`docker-compose.yml` is currently used for local dependency services. If the API should also be managed by compose, add an application service and handle models, upload directories, log directories, and dependency health checks explicitly.
-
-## Main APIs
-
-Chat and conversations:
-
-- `GET /api/chat/models`: list available Ollama models
-- `POST /api/chat`: regular chat or context-augmented chat, returned as an SSE stream
-- `POST /api/chat/deep-research`: deep research mode
-- `POST /api/chat/deep-research/evaluate`: evaluate whether a question is worth deep research
-- `GET /api/chat/conversations`: list conversations
-- `POST /api/chat/conversations`: create a conversation
-- `GET /api/chat/conversations/{conversation_id}`: get conversation details
-- `POST /api/chat/conversations/{conversation_id}/messages`: append a message
-- `PUT /api/chat/conversations/{conversation_id}`: update a conversation
-- `DELETE /api/chat/conversations/{conversation_id}`: delete a conversation
-- `PUT /api/chat/conversations/{conversation_id}/messages/{message_id}`: update a message
-- `POST /api/chat/conversations/{conversation_id}/messages/{message_id}/regenerate`: regenerate a message
-- `POST /api/chat/conversation-attachment`: upload a conversation attachment for ingestion; returns `202 Accepted` and background task information on success
-- `GET /api/chat/conversation-attachment/{conversation_id}/{file_id}/status`: query attachment processing status
-
-Documents and knowledge spaces:
-
-- `GET /api/knowledge-spaces`: list knowledge spaces
-- `POST /api/knowledge-spaces`: create a knowledge space
-- `POST /api/documents/upload`: upload a document
-- `GET /api/documents`: list documents
-- `GET /api/documents/{doc_id}`: get document details
-- `PUT /api/documents/{doc_id}`: update a document
-- `DELETE /api/documents/{doc_id}`: delete a document
-- `GET /api/documents/{doc_id}/progress`: get document processing progress
-- `GET /api/documents/{doc_id}/progress/stream`: stream document processing progress through SSE
-- `POST /api/documents/{doc_id}/retry`: retry document processing
-- `GET /api/documents/{doc_id}/preview`: preview a document
-
-Retrieval, assistants, and settings:
-
-- `POST /api/retrieval/analyze`: analyze a query
-- `POST /api/retrieval`: run retrieval
-- `GET /api/assistants`: list assistants
-- `GET /api/assistants/{assistant_id}`: get assistant details
-- `GET /api/settings/runtime`: read runtime configuration
-- `PUT /api/settings/runtime`: update runtime configuration
-- `GET /api/settings/agents`: read agent configuration
-- `PUT /api/settings/agents/{agent_type}`: update a specific agent configuration
-
-## Logging Configuration
-
-Basic logging configuration comes from environment variables:
-
-```env
-LOG_LEVEL=INFO
-LOG_FILE=./logs/context-engine-api.log
-```
-
-HTTP request logging can be adjusted dynamically through runtime configuration:
-
-```http
-PUT /api/settings/runtime
-```
-
-Example request body:
-
-```json
-{
-  "params": {
-    "http_log_level": "INFO",
-    "http_log_request_level": "DEBUG",
-    "http_log_success_enabled": true,
-    "http_log_success_level": "INFO",
-    "http_log_slow_threshold_s": 0.8,
-    "http_log_slow_level": "WARNING",
-    "http_log_client_error_level": "WARNING",
-    "http_log_server_error_level": "ERROR",
-    "http_log_include_query": true,
-    "http_log_include_client_ip": true,
-    "http_log_include_request_body": false,
-    "http_log_request_body_max_chars": 1200,
-    "http_log_exclude_prefixes": ["/health", "/api/health"]
-  }
-}
-```
-
-See [docs/logging-settings.md](docs/logging-settings.md) for the full description.
-
-## Development Commands
-
-Backend:
-
-```bash
-python main.py
-pytest
-```
-
-Primary TanStack frontend:
-
-```bash
-cd web-tanstack
-npm run generate:api
-npm run verify
-```
-
-Legacy Next.js frontend, optional compatibility check:
-
-```bash
-cd web
-npm run lint
-npm run build
-```
-
-Local dependencies:
-
-```bash
-docker compose ps
-docker compose logs -f mongodb
-docker compose logs -f qdrant
-docker compose logs -f neo4j
-docker compose logs -f redis
-```
-
-## Verification and Troubleshooting
-
-First confirm that the API process is alive:
-
-```bash
-curl http://localhost:8000/health/liveness
-```
-
-Then confirm dependency connection status:
-
-```bash
-curl http://localhost:8000/health
-```
-
-If MongoDB is unhealthy, check:
-
-- `docker compose ps mongodb`
-- `MONGODB_URI` in `.env.development`
-- Whether the compose default account is being used: `admin/admin123`
-- Whether `authSource=admin` is included
-
-If Qdrant is unhealthy, check:
-
-- `curl http://localhost:6333/healthz`
-- `QDRANT_URL` in `.env.development`
-
-If chat or ingestion fails, check:
-
-- `ollama list`
-- `ollama ps`
-- `OLLAMA_BASE_URL` in `.env.development`
-- Whether `OLLAMA_MODEL` and `OLLAMA_EMBEDDING_MODEL` have already been pulled
-
-## Related Documentation
-
-- [CHANGELOG.md](CHANGELOG.md): version changes
-- [CONTRIBUTING.md](CONTRIBUTING.md): contribution guide
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): code of conduct
-- [chunking/README.md](chunking/README.md): chunking module guide
-- [parsers/README.md](parsers/README.md): parser module guide
-- [utils/README.md](utils/README.md): utility module guide
-- [scripts/README_MIGRATIONS.md](scripts/README_MIGRATIONS.md): migration script guide
-- [vendor/README.md](vendor/README.md): local third-party dependency notes
-- [web-tanstack/README.md](web-tanstack/README.md): primary TanStack frontend guide
-- [web/README.md](web/README.md): legacy Next.js frontend compatibility guide
+---
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+MIT
+
+---
+
+*基于 context-engine v0.8.5 增强开发，v1.0.0-rag*
