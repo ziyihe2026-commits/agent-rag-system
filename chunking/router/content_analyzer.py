@@ -1,4 +1,10 @@
-"""内容分析路由器 - 根据文档内容特征分发到不同的分块器"""
+"""内容分析路由器 - 根据文档内容特征分发到不同的分块器
+
+【本次开发增强】v1.0.0-rag:
+- HybridChunker 参数改为从环境变量读取
+- 增加 hybrid_enhanced 分块器类型标记
+"""
+import os
 from typing import Dict, Any, Optional, Tuple
 from chunking.langchain.recursive_chunker import RecursiveChunker
 from chunking.langchain.semantic_chunker import SemanticChunker
@@ -63,12 +69,21 @@ class ContentAnalyzer:
         return self.legacy_chunker
 
     def _get_hybrid_chunker(self) -> HybridChunker:
-        """获取混合分块器（延迟初始化）"""
+        """获取混合分块器（延迟初始化）
+
+        【本次开发增强】参数从环境变量读取:
+        - HYBRID_CHUNK_SIZE (默认 1000)
+        - HYBRID_CHUNK_OVERLAP (默认 200)
+        - HYBRID_CHUNK_SEMANTIC_THRESHOLD (默认 0.5)
+        """
         if self.hybrid_chunker is None:
+            chunk_size = int(os.getenv("HYBRID_CHUNK_SIZE", "1000"))
+            chunk_overlap = int(os.getenv("HYBRID_CHUNK_OVERLAP", "200"))
+            threshold = float(os.getenv("HYBRID_CHUNK_SEMANTIC_THRESHOLD", "0.5"))
             self.hybrid_chunker = HybridChunker(
-                chunk_size=1000,
-                chunk_overlap=200,
-                semantic_threshold=0.5
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                semantic_threshold=threshold
             )
         return self.hybrid_chunker
 
