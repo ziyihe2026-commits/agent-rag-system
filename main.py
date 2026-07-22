@@ -14,6 +14,11 @@ import uvicorn
 import os
 from dotenv import load_dotenv
 from routers import chat, documents, retrieval, assistants, health, knowledge_spaces, settings, task_status
+
+# ============================================================
+# 【本次开发新增】agent-rag-system 多Agent协作路由
+# ============================================================
+from routers import agent_chat
 from utils.logger import logger
 from utils.lifespan import lifespan
 from middleware.logging_middleware import log_requests
@@ -54,9 +59,9 @@ else:
 
 
 app = FastAPI(
-    title="Context Engine API",
-    description="上下文感知 AI 工程基础设施：AI 助手对话（含深度研究）与知识库检索/入库",
-    version="v0.8.5",
+    title="Agent RAG System API",
+    description="多智能体增强RAG系统：混合分块 → 混合检索 → 多Agent协作 → SSE流式问答",
+    version="v1.0.0-rag",
     lifespan=lifespan
 )
 
@@ -99,6 +104,11 @@ app.include_router(settings.router, prefix="/api/settings", tags=["设置"])
 app.include_router(task_status.router, prefix="/api/tasks", tags=["任务"])
 app.include_router(health.router, tags=["健康检查"])
 
+# ============================================================
+# 【本次开发新增】多Agent协作 SSE 流式问答路由
+# ============================================================
+app.include_router(agent_chat.router, prefix="/api/v1/chat", tags=["多智能体协作"])
+
 
 class RootResponse(BaseModel):
     """Root API response."""
@@ -109,7 +119,7 @@ class RootResponse(BaseModel):
 @app.get("/", response_model=RootResponse)
 async def root():
     """根路径"""
-    return {"message": "context-engine API 服务", "version": "v0.8.5"}
+    return {"message": "Agent RAG System — 多智能体增强RAG API 服务", "version": "v1.0.0-rag"}
 
 
 # 健康检查端点已移至 routers/health.py
