@@ -1,10 +1,14 @@
 
-"""RAG检索服务"""
+"""RAG检索服务
+
+【本次开发增强】v1.0.0-rag: 集成降级策略 + 检索监控
+"""
 from typing import List, Dict, Any, Optional
 import asyncio
 import os
 import math
 import re
+import time
 from database.mongodb import ChunkRepository, mongodb_client
 from database.qdrant_client import qdrant_client
 from database.neo4j_client import neo4j_client
@@ -13,6 +17,27 @@ from retrieval.fusion import merge_results_rrf
 from services.knowledge_extraction_service import knowledge_extraction_service
 from utils.logger import logger
 from utils.token_utils import truncate_to_tokens
+
+# ============================================================
+# 【本次开发新增】降级策略 + 检索监控
+# ============================================================
+try:
+    from retrieval.degradation import DegradationStrategy, DegradationResult
+    _DEGRADATION_AVAILABLE = True
+except ImportError:
+    _DEGRADATION_AVAILABLE = False
+    DegradationStrategy = None  # type: ignore
+    DegradationResult = None    # type: ignore
+
+try:
+    from retrieval.monitoring import RetrievalMonitor, retrieval_monitor, MonitorRetrievalContext
+    _MONITORING_AVAILABLE = True
+except ImportError:
+    _MONITORING_AVAILABLE = False
+    RetrievalMonitor = None        # type: ignore
+    retrieval_monitor = None       # type: ignore
+    MonitorRetrievalContext = None  # type: ignore
+
 
 def _env_flag(name: str, default: str = "0") -> bool:
     return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "y", "on")
@@ -53,6 +78,25 @@ class RAGRetriever:
         self.reranker_device = reranker_device or os.getenv("RERANKER_DEVICE", "cpu")
         self.reranker_max_tokens = reranker_max_tokens
         self.fusion_strategy = (fusion_strategy or "rrf").lower()
+
+        # ============================================================
+        # 【本次开发新增】降级策略实例
+        # ============================================================
+        if _DEGRADATION_AVAILABLE:
+            self.degradation_strategy = DegradationStrategy(
+                min_results=int(os.getenv("RETRIEVAL_MIN_RESULTS_THRESHOLD", "3")),
+                score_threshold=self.score_threshold,
+            )
+        else:
+            self.degradation_strategy = None
+
+        # ============================================================
+        # 【本次开发新增】监控器引用
+        # ============================================================
+        if _MONITORING_AVAILABLE:
+            self.monitor = retrieval_monitor
+        else:
+            self.monitor = None
 
     def _get_reranker(self):
         """延迟加载 CrossEncoder，避免导入阶段崩溃影响服务启动。"""
@@ -102,67 +146,140 @@ class RAGRetriever:
     ) -> List[Dict[str, Any]]:
         """
         异步检索相关文档块 (High-level RAG)
-        
+
+        【本次开发增强】v1.0.0-rag:
+        - 集成检索监控（延迟分位数、命中率、通道贡献）
+        - 集成降级策略（结果不足时触发分级降级）
+
         Args:
             query: 查询文本
             document_id: 可选的文档ID过滤
             collection_name: 可选的集合名称（用于多助手支持）
             embedding_model: 可选的向量模型名称
-        
+
         Returns:
             检索结果列表，包含文本、相似度分数、元数据等
         """
-        # 运行时开关：决定是否启用图谱检索/重排等高耗模块
+        # ============================================================
+        # 【本次开发新增】检索监控上下文
+        # ============================================================
+        mon_ctx = None
+        if _MONITORING_AVAILABLE and self.monitor and self.monitor.enabled:
+            mon_ctx = MonitorRetrievalContext(query=query, monitor=self.monitor)
+            mon_ctx.__enter__()
+
         try:
-            from services.runtime_config import get_runtime_config
+            # 运行时开关：决定是否启用图谱检索/重排等高耗模块
+            try:
+                from services.runtime_config import get_runtime_config
 
-            runtime_cfg = await get_runtime_config()
-            modules = runtime_cfg.get("modules") or {}
-            if not bool(modules.get("rerank_enabled", True)):
-                self.enable_reranker = False
-        except Exception:
-            modules = {}
+                runtime_cfg = await get_runtime_config()
+                modules = runtime_cfg.get("modules") or {}
+                if not bool(modules.get("rerank_enabled", True)):
+                    self.enable_reranker = False
+            except Exception:
+                modules = {}
 
-        if graph_enabled is None:
-            graph_enabled = bool(modules.get("kg_retrieve_enabled", True))
+            if graph_enabled is None:
+                graph_enabled = bool(modules.get("kg_retrieve_enabled", True))
 
-        # 1. 并行执行多种检索策略
-        queries = [q for q in (query_variants or [query]) if q and q.strip()]
-        if not queries:
-            queries = [query]
+            # 1. 并行执行多种检索策略
+            queries = [q for q in (query_variants or [query]) if q and q.strip()]
+            if not queries:
+                queries = [query]
 
-        vector_tasks = [
-            self._vector_search(q, document_id, collection_name, embedding_model)
-            for q in queries
-        ]
-        keyword_tasks = [
-            self._keyword_search(q, document_id)
-            for q in queries
-        ]
-        tasks = [
-            asyncio.gather(*vector_tasks),
-            asyncio.gather(*keyword_tasks),
-            (self._graph_search(query, document_id) if graph_enabled else asyncio.sleep(0, result=[])),
-        ]
-        
-        results_list = await asyncio.gather(*tasks)
-        vector_groups, keyword_groups, graph_results = results_list
-        vector_results = self._flatten_ranked_groups(vector_groups)
-        keyword_results = self._flatten_ranked_groups(keyword_groups)
-        
-        # 2. 混合检索结果（合并和初步去重）
-        merged_results = self._merge_results(vector_results, keyword_results, graph_results)
-        
-        # 3. 重排 (Rerank)
-        reranker = self._get_reranker()
-        if reranker and merged_results:
-            reranked_results = self._rerank(query, merged_results, reranker=reranker)
-            # 在线动态裁剪 k：基于重排分数分布自适应（兼顾 recall/precision）
-            k = self._dynamic_k_from_scores(reranked_results, default_k=self.final_k)
-            return reranked_results[:k]
-        
-        # 4. 如果没有重排，直接返回按合并分数排序的结果
-        return merged_results[: self.final_k]
+            # --- 监控：向量检索计时 ---
+            if mon_ctx:
+                mon_ctx.start_vector()
+            vector_tasks = [
+                self._vector_search(q, document_id, collection_name, embedding_model)
+                for q in queries
+            ]
+
+            # --- 监控：BM25 检索计时 ---
+            if mon_ctx:
+                mon_ctx.start_bm25()
+            keyword_tasks = [
+                self._keyword_search(q, document_id)
+                for q in queries
+            ]
+
+            # --- 监控：图谱检索计时 ---
+            if mon_ctx:
+                mon_ctx.start_graph()
+
+            tasks = [
+                asyncio.gather(*vector_tasks),
+                asyncio.gather(*keyword_tasks),
+                (self._graph_search(query, document_id) if graph_enabled else asyncio.sleep(0, result=[])),
+            ]
+
+            results_list = await asyncio.gather(*tasks)
+            vector_groups, keyword_groups, graph_results = results_list
+            vector_results = self._flatten_ranked_groups(vector_groups)
+            keyword_results = self._flatten_ranked_groups(keyword_groups)
+
+            # --- 监控：记录通道结果数 ---
+            if mon_ctx:
+                mon_ctx.end_vector(len(vector_results))
+                mon_ctx.end_bm25(len(keyword_results))
+                mon_ctx.end_graph(len(graph_results) if graph_results else 0)
+
+            # 2. 混合检索结果（合并和初步去重）
+            merged_results = self._merge_results(vector_results, keyword_results, graph_results)
+
+            # 3. 重排 (Rerank)
+            reranker = self._get_reranker()
+            if reranker and merged_results:
+                if mon_ctx:
+                    mon_ctx.start_rerank()
+                reranked_results = self._rerank(query, merged_results, reranker=reranker)
+                if mon_ctx:
+                    mon_ctx.end_rerank()
+                # 在线动态裁剪 k
+                k = self._dynamic_k_from_scores(reranked_results, default_k=self.final_k)
+                final_results = reranked_results[:k]
+            else:
+                final_results = merged_results[:self.final_k]
+
+            # ============================================================
+            # 【本次开发新增】降级策略：结果不足时触发
+            # ============================================================
+            if _DEGRADATION_AVAILABLE and self.degradation_strategy and self.degradation_strategy.enabled:
+                degradation = await self.degradation_strategy.apply(
+                    query=query,
+                    primary_results=final_results,
+                    retriever=self,
+                    document_id=document_id,
+                    collection_name=collection_name,
+                    embedding_model=embedding_model,
+                    query_variants=query_variants,
+                    graph_enabled=graph_enabled,
+                )
+                if degradation.triggered:
+                    logger.info(
+                        f"检索降级: level={degradation.degradation_level}, "
+                        f"original={degradation.original_result_count}, "
+                        f"final={degradation.final_result_count}"
+                    )
+                    if mon_ctx:
+                        mon_ctx.set_degradation(True, degradation.degradation_level)
+                    final_results = degradation.results
+
+            # --- 监控：记录总结果数 ---
+            if mon_ctx:
+                mon_ctx.set_total_results(len(final_results))
+
+            return final_results
+
+        except Exception as e:
+            if mon_ctx:
+                mon_ctx.__exit__(type(e), e, e.__traceback__)
+                mon_ctx._exited = True
+            raise
+        finally:
+            if mon_ctx and not getattr(mon_ctx, '_exited', False):
+                mon_ctx.__exit__(None, None, None)
 
     def _dynamic_k_from_scores(self, results: List[Dict[str, Any]], default_k: int) -> int:
         """
