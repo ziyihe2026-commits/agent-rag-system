@@ -2,6 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.104%2B-009688.svg)](https://fastapi.tiangolo.com/)
+[![CI](https://github.com/ziyihe2026-commits/agent-rag-system/actions/workflows/ci.yml/badge.svg)](https://github.com/ziyihe2026-commits/agent-rag-system/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/release-v1.0.0--rag-228b22.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -235,6 +236,7 @@ curl -X POST http://localhost:8000/api/documents/upload \
 | **混合检索** | Qdrant 向量检索 + BM25 关键词检索（jieba 分词） + RRF 融合；可选 BGE-reranker 重排序 |
 | **检索降级** | 四级降级策略：放宽阈值 → 查询重写 → 纯 BM25 回退 → 安全空返回；无结果时不强行拼接无关上下文 |
 | **检索监控** | P50/P95/P99 延迟分位数、命中率、各检索通道贡献率统计、慢检索告警 |
+| **检索评测** | `eval/retrieval_eval.py`：Recall@K、Precision@K、NDCG@K、MRR，引用质量与结构化证据诊断；`eval/evaluate.py`：LLM-as-a-Judge 回答打分 |
 | **多Agent协作** | Planner→Coordinator→Expert×10→Summary 四角色流水线；简单问题自动跳过拆解，减少 token 消耗 |
 | **SSE 流式问答** | `/api/v1/chat` 分阶段推送：planner_start → retrieval_progress → expert_thinking → summary → done |
 | **文档解析** | PDF / Word / Markdown / TXT / 图片 OCR；含公式分析、表格提取、代码块检测 |
@@ -255,6 +257,37 @@ curl -X POST http://localhost:8000/api/documents/upload \
 
 > **延迟与效果平衡**：曾尝试引入更大重排模型（如 `bge-reranker-large`），Recall@10 仅提升 1.6% 但 P95 延迟超出阈值（+400ms），最终选用中小重排模型配合检索阈值优化达成平衡。
 
+> **数据口径说明**：上表 0.71→0.88、忠实度 +12% 来自内部实验环境的评测结果，仓库自带的 `retrieval_dataset.example.json` / `demo.json` 只是格式示例，不足以复现上述数字。要对外引用，请按 [`eval/README.md`](eval/README.md) 用 50–100 条人工标注集重新跑一遍，并同时记录实验配置（模型、chunk size、RRF k、Top-K、是否启用 reranker）。
+
+---
+
+## 评测与测试
+
+### 检索质量
+
+```bash
+RETRIEVAL_DATASET=eval/retrieval_dataset.example.json python eval/retrieval_eval.py
+```
+
+输出 Recall@K / Precision@K / NDCG@K / MRR 以及引用与结构化证据诊断，写入 `eval/retrieval_results.json` 和 `.md`。数据集格式、标注方法和环境变量见 [`eval/README.md`](eval/README.md)。
+
+### 回答质量
+
+```bash
+python eval/evaluate.py
+```
+
+LLM-as-a-Judge 对生成回答打 0–1 分，结果写入 `eval/results.json`。当前没有人工校准，适合版本间趋势对比，不宜当作绝对准确率。
+
+### 单元测试
+
+```bash
+pip install pytest
+pytest -q tests/test_fusion.py
+```
+
+CI（`.github/workflows/ci.yml`）在每次 push / PR 时执行语法检查和 RRF 融合单测。
+
 ---
 
 ## 后续迭代规划 📋
@@ -268,15 +301,21 @@ curl -X POST http://localhost:8000/api/documents/upload \
 > - 图谱检索与向量/关键词检索的深度融合（多跳推理路径发现）
 > - 知识图谱可视化（实体关系图展示）
 
+### BM25 索引规模化
+
+> 当前关键词检索按查询词从 MongoDB 取候选集（默认上限 `BM25_CANDIDATE_LIMIT=1200`），再在内存中计算 BM25 分数；语料规模增大后候选集召回和延迟都会受限。
+>
+> 后续计划：改为持久化倒排索引（`rank_bm25` 预建索引），或迁移到 Elasticsearch / Meilisearch，并补充 1k / 1w / 10w chunk 的 P95 拐点测试。
+
 ### LLM-as-a-Judge 自动化评测框架
 
-> 评测代码已存在（`eval/evaluate.py`、`eval/retrieval_eval.py`），当前阶段暂不完整集成。
+> 评测脚本已可独立运行（`eval/evaluate.py`、`eval/retrieval_eval.py`），当前缺的是 50–100 条人工标注集、Judge 与人工的一致率校准，以及 CI 回归门禁。
 >
 > 后续计划：
-> - **回答忠实度自动评分**：检测幻觉、引用准确性、事实一致性
+> - **回答忠实度自动评分**：检测幻觉、引用准确性、事实一致性，并抽 30–50 条做人工双标
 > - **检索质量回归测试**：Recall@K、Precision@K、NDCG、MRR 自动化报告
 > - **多维度评测报告**：分内容类型（表格/代码/公式）统计检索与回答质量
-> - **CI 集成**：每次 PR 自动运行评测并生成趋势报告
+> - **CI 集成**：每次 PR 自动运行评测，掉点超过阈值即失败
 
 ---
 
@@ -318,8 +357,8 @@ context-engine/
 ├── embedding/               # Embedding 服务（Ollama）
 ├── parsers/                 # 文档解析器（PDF/Word/MD/TXT/图片OCR）
 ├── models/                  # Pydantic 数据模型
-├── eval/                    # 评测脚本（基础版）
-├── tests/                   # 测试文件
+├── eval/                    # 评测脚本（检索指标 + LLM Judge）
+├── tests/                   # 测试文件（pytest）
 ├── main.py                  # FastAPI 入口
 ├── .env.example             # 完整环境变量模板
 └── docker-compose.yml       # 依赖服务编排

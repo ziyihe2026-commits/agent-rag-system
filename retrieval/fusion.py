@@ -26,6 +26,9 @@ def merge_results_rrf(
             if key not in result_dict:
                 copied = dict(res)
                 copied["payload"] = dict(payload)
+                # 统一以 chunk_id 作为下游可用的稳定标识
+                if not copied["payload"].get("chunk_id"):
+                    copied["payload"]["chunk_id"] = key
                 copied["score"] = 0.0
                 copied["combined_score"] = 0.0
                 copied["retrieval_types"] = []
