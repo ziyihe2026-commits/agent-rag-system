@@ -257,7 +257,7 @@ curl -X POST http://localhost:8000/api/documents/upload \
 
 > **延迟与效果平衡**：曾尝试引入更大重排模型（如 `bge-reranker-large`），Recall@10 仅提升 1.6% 但 P95 延迟超出阈值（+400ms），最终选用中小重排模型配合检索阈值优化达成平衡。
 
-> **数据口径说明**：上表 0.71→0.88、忠实度 +12% 来自内部实验环境的评测结果，仓库自带的 `retrieval_dataset.example.json` / `demo.json` 只是格式示例，不足以复现上述数字。要对外引用，请按 [`eval/README.md`](eval/README.md) 用 50–100 条人工标注集重新跑一遍，并同时记录实验配置（模型、chunk size、RRF k、Top-K、是否启用 reranker）。
+> **数据口径说明**：上表 0.71→0.88、忠实度 +12% 来自内部实验环境的评测结果；仓库自带的 `retrieval_dataset.example.json` / `demo.json` 只是格式示例。仓库另附 50 条锚点式黄金集（`eval/golden_set/`），可在自有语料上复现同口径的 Recall / MRR / NDCG，但复现数值不等于上表数字。对外引用时请记录实验配置（模型、chunk size、RRF k、Top-K、是否启用 reranker）。
 
 ---
 
@@ -266,10 +266,12 @@ curl -X POST http://localhost:8000/api/documents/upload \
 ### 检索质量
 
 ```bash
-RETRIEVAL_DATASET=eval/retrieval_dataset.example.json python eval/retrieval_eval.py
+# 先离线校验黄金集，再把 eval/golden_set/corpus/ 按原文件名上传到知识库
+python eval/golden_set/validate_golden_set.py
+RETRIEVAL_DATASET=eval/golden_set/golden_set.json python eval/retrieval_eval.py
 ```
 
-输出 Recall@K / Precision@K / NDCG@K / MRR 以及引用与结构化证据诊断，写入 `eval/retrieval_results.json` 和 `.md`。数据集格式、标注方法和环境变量见 [`eval/README.md`](eval/README.md)。
+输出 Recall@K / Precision@K / NDCG@K / MRR 以及引用与结构化证据诊断，写入 `eval/retrieval_results.json` 和 `.md`。黄金集用 `document_name` + 锚点标注，换分块参数后无需重标；未入库的文档会进入 `skipped` 而不是静默算 0 分。数据集格式、标注方法和环境变量见 [`eval/README.md`](eval/README.md)。
 
 ### 回答质量
 
@@ -309,7 +311,7 @@ CI（`.github/workflows/ci.yml`）在每次 push / PR 时执行语法检查和 R
 
 ### LLM-as-a-Judge 自动化评测框架
 
-> 评测脚本已可独立运行（`eval/evaluate.py`、`eval/retrieval_eval.py`），当前缺的是 50–100 条人工标注集、Judge 与人工的一致率校准，以及 CI 回归门禁。
+> 评测脚本已可独立运行（`eval/evaluate.py`、`eval/retrieval_eval.py`），仓库附 50 条锚点式黄金集（`eval/golden_set/`）。当前仍缺 Judge 与人工的一致率校准、CI 评测回归门禁，以及把语料从内置示例扩到真实技术文档。
 >
 > 后续计划：
 > - **回答忠实度自动评分**：检测幻觉、引用准确性、事实一致性，并抽 30–50 条做人工双标
@@ -357,7 +359,7 @@ context-engine/
 ├── embedding/               # Embedding 服务（Ollama）
 ├── parsers/                 # 文档解析器（PDF/Word/MD/TXT/图片OCR）
 ├── models/                  # Pydantic 数据模型
-├── eval/                    # 评测脚本（检索指标 + LLM Judge）
+├── eval/                    # 评测脚本 + 50 条黄金集（检索指标 + LLM Judge）
 ├── tests/                   # 测试文件（pytest）
 ├── main.py                  # FastAPI 入口
 ├── .env.example             # 完整环境变量模板

@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from eval.gold_matching import is_gold_hit as _anchor_aware_gold_hit
+from eval.gold_matching import matched_anchors, normalize_anchors
 from retrieval.rag_retriever import RAGRetriever
 from utils.citation import build_citation_diagnostics
 from utils.logger import logger
@@ -192,14 +194,13 @@ def _calc_ndcg_at_k(hit_flags: List[bool], k: int) -> float:
     return dcg / idcg if idcg else 0.0
 
 
-def _is_hit(result: Dict[str, Any], gold_doc: str, gold_indices: List[int]) -> bool:
-    payload = result.get("payload", {}) or {}
-    if payload.get("document_id") != gold_doc:
-        return False
-    idx = payload.get("chunk_index")
-    if not isinstance(idx, int):
-        return False
-    return idx in set(gold_indices or [])
+def _is_hit(
+    result: Dict[str, Any],
+    gold_doc: str,
+    gold_indices: List[int],
+    gold_anchors: Optional[List[str]] = None,
+) -> bool:
+    return _anchor_aware_gold_hit(result, gold_doc, gold_indices, gold_anchors)
 
 
 def results_to_evidence_items(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -264,10 +265,13 @@ def build_artifact_diagnostics(
     gold_doc: Optional[str] = None,
     gold_indices: Optional[List[int]] = None,
     required_artifact_types: Optional[List[str]] = None,
+    gold_anchors: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Measure whether retrieved evidence keeps structured table/OCR artifacts."""
     gold_index_list = _as_int_list(gold_indices or [])
     gold_index_set = set(gold_index_list)
+    gold_anchor_list = normalize_anchors(gold_anchors)
+    gold_unit_count = len(gold_index_set) + len(gold_anchor_list)
     required_types = {
         _normalize_artifact_type(item)
         for item in (required_artifact_types or [])
@@ -279,6 +283,7 @@ def build_artifact_diagnostics(
     gold_hit_artifact_count = 0
     gold_hit_source_locator_count = 0
     gold_found_indices = set()
+    gold_found_anchors = set()
     artifact_evidence_count = 0
     structured_evidence_count = 0
     structured_artifact_count = 0
@@ -311,15 +316,20 @@ def build_artifact_diagnostics(
         has_source_locator = _source_locator_has_anchor(source_locator)
 
         chunk_index = payload.get("chunk_index")
+        anchor_hits = matched_anchors(str(payload.get("text") or ""), gold_anchor_list)
         is_gold_hit = (
             bool(gold_doc)
             and payload.get("document_id") == gold_doc
-            and isinstance(chunk_index, int)
-            and chunk_index in gold_index_set
+            and (
+                (isinstance(chunk_index, int) and chunk_index in gold_index_set)
+                or bool(anchor_hits)
+            )
         )
         if is_gold_hit:
             gold_hit_count += 1
-            gold_found_indices.add(chunk_index)
+            if isinstance(chunk_index, int):
+                gold_found_indices.add(chunk_index)
+            gold_found_anchors.update(anchor_hits)
             if has_source_locator:
                 gold_hit_source_locator_count += 1
 
@@ -374,17 +384,21 @@ def build_artifact_diagnostics(
             artifact_type_counts["invalid"] = artifact_type_counts.get("invalid", 0) + 1
 
     gold_missing_indices = sorted(gold_index_set - gold_found_indices)
+    gold_missing_anchors = [a for a in gold_anchor_list if a not in gold_found_anchors]
+    gold_found_count = len(gold_found_indices) + len(gold_found_anchors)
     missing_required_types = sorted(required_types - observed_artifact_types)
     avg_ocr_confidence = round(sum(ocr_confidences) / len(ocr_confidences), 4) if ocr_confidences else None
 
     return {
         "retrieved_count": retrieved_count,
-        "gold_count": len(gold_index_set),
+        "gold_count": gold_unit_count,
         "gold_hit_count": gold_hit_count,
-        "gold_found_count": len(gold_found_indices),
+        "gold_found_count": gold_found_count,
         "gold_found_chunk_indices": sorted(gold_found_indices),
         "gold_missing_chunk_indices": gold_missing_indices,
-        "gold_coverage": _safe_ratio(len(gold_found_indices), len(gold_index_set)),
+        "gold_found_anchors": sorted(gold_found_anchors),
+        "gold_missing_anchors": gold_missing_anchors,
+        "gold_coverage": _safe_ratio(gold_found_count, gold_unit_count),
         "gold_hit_artifact_count": gold_hit_artifact_count,
         "gold_hit_artifact_coverage": _safe_ratio(gold_hit_artifact_count, gold_hit_count),
         "gold_hit_source_locator_count": gold_hit_source_locator_count,
@@ -536,6 +550,35 @@ def summarize_citation_quality(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     return summary
 
 
+def _build_document_id_map() -> Dict[str, str]:
+    """文件名 / 标题 → 文档ID，便于黄金集用 document_name 而不是硬编码 ObjectId。"""
+    try:
+        from database.mongodb import DocumentRepository, mongodb_client
+
+        docs = DocumentRepository(mongodb_client).list_documents(limit=2000)
+    except Exception as e:
+        logger.warning(f"构建文档ID映射失败，仅支持 document_id 形式: {e}")
+        return {}
+
+    mapping: Dict[str, str] = {}
+    for doc in docs:
+        doc_id = doc.get("_id")
+        if not doc_id:
+            continue
+        for key in ("title", "file_path", "filename", "name", "source"):
+            value = doc.get(key)
+            if not value:
+                continue
+            raw = str(value)
+            basename = os.path.basename(raw)
+            mapping[raw] = str(doc_id)
+            mapping[basename] = str(doc_id)
+            # 上传端可能保留文件名但丢掉扩展名，这里一并兼容
+            mapping[os.path.splitext(basename)[0]] = str(doc_id)
+            mapping[os.path.splitext(raw)[0]] = str(doc_id)
+    return mapping
+
+
 async def eval_retrieval(
     dataset_path: str,
     collection_name: str,
@@ -544,6 +587,7 @@ async def eval_retrieval(
     score_threshold: float = 0.7,
 ) -> Dict[str, Any]:
     data = _load_dataset(dataset_path)
+    document_id_map = _build_document_id_map()
     retriever = RAGRetriever(final_k=max(ks), prefetch_k=prefetch_k, score_threshold=score_threshold)
 
     per_k = {k: {"recall_sum": 0.0, "precision_sum": 0.0} for k in ks}
@@ -554,14 +598,28 @@ async def eval_retrieval(
     artifact_diagnostics: List[Dict[str, Any]] = []
     citation_quality_items: List[Dict[str, Any]] = []
     item_summaries: List[Dict[str, Any]] = []
+    skipped_items: List[Dict[str, Any]] = []
     total = 0
 
     for item in data:
         q = item["query"]
         gold = item.get("gold") or {}
         gold_doc = gold.get("document_id")
-        gold_indices = gold.get("chunk_indices") or []
-        if not gold_doc or not isinstance(gold_indices, list):
+        raw_gold_indices = gold.get("chunk_indices")
+        gold_indices = raw_gold_indices if isinstance(raw_gold_indices, list) else []
+        gold_anchors = normalize_anchors(gold.get("anchors") or item.get("anchors") or [])
+
+        if not gold_doc and gold.get("document_name"):
+            name = str(gold.get("document_name"))
+            gold_doc = document_id_map.get(name) or document_id_map.get(os.path.basename(name))
+
+        if not gold_doc or (not gold_indices and not gold_anchors):
+            skipped_items.append(
+                {
+                    "id": item.get("id"),
+                    "reason": "document_not_found" if not gold_doc else "missing_gold_evidence",
+                }
+            )
             continue
 
         try:
@@ -569,7 +627,7 @@ async def eval_retrieval(
         except Exception as e:
             logger.warning(f"检索评测条目失败，按空结果计入 - id={item.get('id')}, error={e}")
             results = []
-        hit_flags = [_is_hit(r, gold_doc, gold_indices) for r in results]
+        hit_flags = [_is_hit(r, gold_doc, gold_indices, gold_anchors) for r in results]
         required_artifact_types = (
             item.get("required_artifact_types")
             or gold.get("required_artifact_types")
@@ -580,6 +638,7 @@ async def eval_retrieval(
             gold_doc=gold_doc,
             gold_indices=gold_indices,
             required_artifact_types=required_artifact_types,
+            gold_anchors=gold_anchors,
         )
         artifact_diagnostics.append(artifact_quality)
         citation_quality = _citation_quality_for_item(item, results)
@@ -602,7 +661,11 @@ async def eval_retrieval(
                 "id": item.get("id"),
                 "query": q,
                 "retrieved_count": len(results),
-                "gold": {"document_id": gold_doc, "chunk_indices": gold_indices},
+                "gold": {
+                    "document_id": gold_doc,
+                    "chunk_indices": gold_indices,
+                    "anchors": gold_anchors,
+                },
                 "artifact_quality": artifact_quality,
                 "citation_quality": citation_quality,
             }
@@ -610,6 +673,7 @@ async def eval_retrieval(
 
     out = {
         "total": total,
+        "skipped": skipped_items,
         "ks": ks,
         "prefetch_k": prefetch_k,
         "score_threshold": score_threshold,

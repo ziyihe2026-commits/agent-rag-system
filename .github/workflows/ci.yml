@@ -25,5 +25,8 @@ jobs:
       - name: Syntax check
         run: python -m compileall -q retrieval chunking eval
 
+      - name: Validate golden set
+        run: python eval/golden_set/validate_golden_set.py
+
       - name: Run unit tests
-        run: pytest -q tests/test_fusion.py
+        run: pytest -q tests/test_fusion.py tests/test_gold_matching.py

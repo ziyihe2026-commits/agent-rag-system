@@ -1,0 +1,352 @@
+[
+  {
+    "id": "rag-01",
+    "query": "什么是 RAG？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["RAG 先检索外部知识，再把检索结果作为上下文交给生成模型"], "required_artifact_types": []},
+    "reference_answer": "RAG 是检索增强生成：先检索外部知识，再把检索结果作为上下文交给生成模型，从而降低幻觉并让答案可溯源。",
+    "category": "single_hop"
+  },
+  {
+    "id": "rag-02",
+    "query": "RAG 的离线阶段负责哪些工作？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["离线阶段负责文档解析、分块、向量化与入库"], "required_artifact_types": []},
+    "reference_answer": "离线阶段负责文档解析、分块、向量化与入库；在线阶段才做查询改写、召回、重排和生成。",
+    "category": "process"
+  },
+  {
+    "id": "rag-03",
+    "query": "RAG 能消除幻觉吗？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["忠实度评估要求答案中的事实都能在检索证据中找到依据"], "required_artifact_types": []},
+    "reference_answer": "不能。RAG 只能降低幻觉；忠实度评估要求答案中的事实都能在检索证据中找到依据，没命中时应明确说没找到。",
+    "category": "boundary"
+  },
+  {
+    "id": "rag-04",
+    "query": "RAG 适合哪些应用场景？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["技术文档、产品手册、法规条款、客服知识库"], "required_artifact_types": []},
+    "reference_answer": "适合技术文档、产品手册、法规条款、客服知识库等知识相对稳定、需要引用出处的问答。",
+    "category": "single_hop"
+  },
+  {
+    "id": "rag-05",
+    "query": "哪些业务不适合直接套 RAG？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["需要实时写入或强事务一致性的业务"], "required_artifact_types": []},
+    "reference_answer": "需要实时写入或强事务一致性的业务，例如库存扣减、支付状态查询，应该调用业务 API，而不是让模型从文档推断。",
+    "category": "boundary"
+  },
+  {
+    "id": "rag-06",
+    "query": "RAG 和微调有什么区别？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["微调改变模型参数"], "required_artifact_types": []},
+    "reference_answer": "微调改变模型参数，适合学习表达风格和任务格式；RAG 改变模型可访问的外部知识，适合频繁更新的 factual 内容，两者可以叠加。",
+    "category": "comparison"
+  },
+  {
+    "id": "rag-07",
+    "query": "为什么强事务业务不适合 RAG，而 RAG 也无法消除幻觉？",
+    "gold": {"document_name": "rag_basics.md", "anchors": ["需要实时写入或强事务一致性的业务", "忠实度评估要求答案中的事实都能在检索证据中找到依据"], "required_artifact_types": []},
+    "reference_answer": "强事务业务需要确定性 API 和事务保证，不能靠文档推断；RAG 只能为生成提供证据，不能保证模型不编造，所以仍需忠实度评估和拒答。",
+    "category": "multi_hop"
+  },
+  {
+    "id": "metrics-01",
+    "query": "Recall@K 在找证据场景中怎么简化计算？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["前 K 条只要命中任一黄金证据就算 1"], "required_artifact_types": []},
+    "reference_answer": "前 K 条只要命中任一黄金证据就算 1，否则算 0，再对所有问题取平均。",
+    "category": "definition"
+  },
+  {
+    "id": "metrics-02",
+    "query": "Precision@K 为什么要和 K 一起报告？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["K 越大，precision 通常越低"], "required_artifact_types": []},
+    "reference_answer": "K 越大，precision 通常越低，单独看 precision 没有意义，必须和 K 一起报告才能比较。",
+    "category": "comparison"
+  },
+  {
+    "id": "metrics-03",
+    "query": "MRR 是怎么计算的？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["第一条就命中得 1，第二条命中得 0.5"], "required_artifact_types": []},
+    "reference_answer": "MRR 是第一个相关结果排名倒数的平均值：第一条命中得 1，第二条得 0.5，第三条得 0.33。",
+    "category": "definition"
+  },
+  {
+    "id": "metrics-04",
+    "query": "NDCG 衡量什么？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["NDCG 同时考虑命中位置和理想排序"], "required_artifact_types": []},
+    "reference_answer": "NDCG 同时考虑命中位置和理想排序，越靠前的命中权重越高，适合比较两个排序器的整体质量。",
+    "category": "definition"
+  },
+  {
+    "id": "metrics-05",
+    "query": "黄金集应该怎么标注？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["至少两人独立标注相关证据"], "required_artifact_types": []},
+    "reference_answer": "先确定语料，再从语料里挑问题，至少两人独立标注相关证据，冲突处讨论定稿，标注和脚本一起提交。",
+    "category": "process"
+  },
+  {
+    "id": "metrics-06",
+    "query": "评测结果只看平均值有什么问题？",
+    "gold": {"document_name": "retrieval_metrics.md", "anchors": ["至少要按单跳、多跳、表格、代码、无答案分桶统计"], "required_artifact_types": []},
+    "reference_answer": "只报告平均值会掩盖短板，至少要按单跳、多跳、表格、代码、无答案分桶统计，并同时记录延迟和成本。",
+    "category": "boundary"
+  },
+  {
+    "id": "chunk-01",
+    "query": "固定长度分块有什么缺点？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["固定长度分块按字符数或 token 数切分"], "required_artifact_types": []},
+    "reference_answer": "固定长度分块按字符数或 token 数切分，容易在句子、代码块或表格中间截断，导致语义不完整。",
+    "category": "single_hop"
+  },
+  {
+    "id": "chunk-02",
+    "query": "语义分块在什么位置断开？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["在相似度明显下降的位置断开"], "required_artifact_types": []},
+    "reference_answer": "语义分块计算相邻句子的 embedding 相似度，在相似度明显下降的位置断开，从而保持语义边界。",
+    "category": "process"
+  },
+  {
+    "id": "chunk-03",
+    "query": "混合分块的基本思路是什么？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["先用规则识别代码块、表格、公式等结构"], "required_artifact_types": []},
+    "reference_answer": "先用规则识别代码块、表格、公式并整体保留，再对剩余普通文本做语义切分，兼顾结构完整性和语义连续性。",
+    "category": "process"
+  },
+  {
+    "id": "chunk-04",
+    "query": "代码块和公式在分块时怎么保护？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["代码块用三反引号识别"], "required_artifact_types": []},
+    "reference_answer": "代码块用三反引号识别，LaTeX 公式用双美元符号识别，这些区域不参与普通切分，保证结构完整。",
+    "category": "single_hop"
+  },
+  {
+    "id": "chunk-05",
+    "query": "分块重叠窗口一般取多大？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["通常取块大小的百分之十到二十"], "required_artifact_types": []},
+    "reference_answer": "通常取块大小的百分之十到二十；太小会丢上下文，太大会重复召回并增加存储和 rerank 成本。",
+    "category": "single_hop"
+  },
+  {
+    "id": "chunk-06",
+    "query": "分块大小应该怎么确定？",
+    "gold": {"document_name": "chunking_strategies.md", "anchors": ["分块大小必须和 embedding 模型、问题类型一起调"], "required_artifact_types": []},
+    "reference_answer": "分块大小必须和 embedding 模型、问题类型一起调，并通过评测集验证；块太小信息不足，块太大召回精度下降、提示词变长。",
+    "category": "process"
+  },
+  {
+    "id": "vector-01",
+    "query": "向量检索是怎么找最近邻的？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["用余弦相似度或点积找最近邻"], "required_artifact_types": []},
+    "reference_answer": "把问题和文档块编码到同一向量空间，用余弦相似度或点积找最近邻。",
+    "category": "definition"
+  },
+  {
+    "id": "vector-02",
+    "query": "Qdrant 在工程上通常怎么用？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["支持 HNSW 索引、payload 过滤和批量写入"], "required_artifact_types": []},
+    "reference_answer": "Qdrant 支持 HNSW 索引、payload 过滤和批量写入；document_id、chunk_index、content_type 放在 payload 里，检索后可直接用于引用和跳转。",
+    "category": "single_hop"
+  },
+  {
+    "id": "vector-03",
+    "query": "BM25 的核心思想是什么？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["BM25 的核心是词频饱和与文档长度归一化"], "required_artifact_types": []},
+    "reference_answer": "BM25 的核心是词频饱和与文档长度归一化，不需要训练，对专有名词、缩写、编号和精确匹配很稳。",
+    "category": "definition"
+  },
+  {
+    "id": "vector-04",
+    "query": "BM25 的 b 参数控制什么？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["b 等于 1 表示完全按长度归一化"], "required_artifact_types": []},
+    "reference_answer": "b 控制文档长度归一化强度：b 等于 1 表示完全按长度归一化，b 等于 0 表示不归一化，常用 0.75。",
+    "category": "definition"
+  },
+  {
+    "id": "vector-05",
+    "query": "关键词检索适合什么查询？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["适合查询里包含产品型号、错误码、API 名称、论文术语的情况"], "required_artifact_types": []},
+    "reference_answer": "适合查询里包含产品型号、错误码、API 名称、论文术语的情况，这些词向量模型未必能区分，但倒排索引可以精确命中。",
+    "category": "single_hop"
+  },
+  {
+    "id": "vector-06",
+    "query": "混合召回是怎么做的？",
+    "gold": {"document_name": "vector_bm25.md", "anchors": ["把向量结果和关键词结果各自排序"], "required_artifact_types": []},
+    "reference_answer": "把向量结果和关键词结果各自排序，再用 RRF 之类的融合方法合并；两路互补，但会增加检索和融合开销。",
+    "category": "process"
+  },
+  {
+    "id": "fusion-01",
+    "query": "RRF 的计分公式是什么？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["weight 除以 k 加 rank"], "required_artifact_types": []},
+    "reference_answer": "每路召回按排名计分，公式是 weight 除以 k 加 rank，再把同一文档在各路的分数相加排序。",
+    "category": "definition"
+  },
+  {
+    "id": "fusion-02",
+    "query": "RRF 的 k 默认是多少，起什么作用？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["常用默认值是 60"], "required_artifact_types": []},
+    "reference_answer": "常用默认值是 60；k 越大，头部名次差距越小，k 越小头部优势越明显，应根据通道数量和评测结果调整。",
+    "category": "definition"
+  },
+  {
+    "id": "fusion-03",
+    "query": "通道权重应该怎么确定？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["给向量、BM25、图谱设置不同权重"], "required_artifact_types": []},
+    "reference_answer": "可以给向量、BM25、图谱设置不同权重，但不是越高越好，要通过消融实验确认某一路是否真的带来增量。",
+    "category": "process"
+  },
+  {
+    "id": "fusion-04",
+    "query": "BGE-reranker 是怎么工作的？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["把 query 和候选 chunk 一起编码后打相关性分数"], "required_artifact_types": []},
+    "reference_answer": "BGE-reranker 是 Cross-Encoder，把 query 和候选 chunk 一起编码后打相关性分数，比向量相似度更准，但要逐对推理。",
+    "category": "definition"
+  },
+  {
+    "id": "fusion-05",
+    "query": "动态 Top-K 在什么情况下不生效？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["未启用 reranker 时不生效"], "required_artifact_types": []},
+    "reference_answer": "动态 Top-K 通常依赖 reranker 分数，未启用 reranker 时不生效；分数断层明显时少留，接近时多留。",
+    "category": "boundary"
+  },
+  {
+    "id": "fusion-06",
+    "query": "重排的延迟应该怎么取舍？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["先小候选池加轻量重排"], "required_artifact_types": []},
+    "reference_answer": "先小候选池加轻量重排，再用评测集验证是否值得换更大模型；没有评测就没有取舍依据。",
+    "category": "process"
+  },
+  {
+    "id": "fusion-07",
+    "query": "重排为什么增加延迟，工程上如何取舍？",
+    "gold": {"document_name": "fusion_rerank.md", "anchors": ["把 query 和候选 chunk 一起编码后打相关性分数", "先小候选池加轻量重排"], "required_artifact_types": []},
+    "reference_answer": "重排要逐对编码 query 和候选 chunk，延迟随候选数量线性增长；工程上先用小候选池加轻量重排，再用评测集决定是否换更大模型。",
+    "category": "multi_hop"
+  },
+  {
+    "id": "degrade-01",
+    "query": "四级降级分别是什么？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["放宽阈值、查询重写、仅 BM25、安全空返回"], "required_artifact_types": []},
+    "reference_answer": "依次是放宽阈值、查询重写、仅 BM25、安全空返回；目标是检索失败时仍给出可用结果，而不是报错或硬编。",
+    "category": "process"
+  },
+  {
+    "id": "degrade-02",
+    "query": "降级 Level 1 做什么？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["降低相似度门槛、扩大候选数量"], "required_artifact_types": []},
+    "reference_answer": "Level 1 降低相似度门槛、扩大候选数量，让边缘结果进入候选；成本最低，但可能引入噪声，仍需最低分数兜底。",
+    "category": "single_hop"
+  },
+  {
+    "id": "degrade-03",
+    "query": "降级 Level 3 做什么？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["放弃向量和图谱，只保留关键词检索"], "required_artifact_types": []},
+    "reference_answer": "Level 3 放弃向量和图谱，只保留关键词检索，适合向量服务异常或查询全是专有名词的情况。",
+    "category": "single_hop"
+  },
+  {
+    "id": "degrade-04",
+    "query": "P95 延迟是什么意思？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["P95 表示 95% 的请求在多少毫秒内完成"], "required_artifact_types": []},
+    "reference_answer": "P95 表示 95% 的请求在多少毫秒内完成，比平均值更能暴露长尾，只看平均值会掩盖少数很慢的请求。",
+    "category": "definition"
+  },
+  {
+    "id": "degrade-05",
+    "query": "命中率下降通常说明什么？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["命中率统计有结果的查询占比"], "required_artifact_types": []},
+    "reference_answer": "命中率统计有结果的查询占比，突然下降通常意味着索引缺失、embedding 服务异常或阈值配置错误。",
+    "category": "boundary"
+  },
+  {
+    "id": "degrade-06",
+    "query": "某一路检索长期零贡献意味着什么？",
+    "gold": {"document_name": "degradation_monitoring.md", "anchors": ["如果某一路长期零贡献"], "required_artifact_types": []},
+    "reference_answer": "说明这一路没有带来有效结果，应该考虑下线或重新设计，而不是继续为它付出检索和融合成本。",
+    "category": "boundary"
+  },
+  {
+    "id": "agent-01",
+    "query": "Planner 的职责是什么？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["把复合问题拆成可独立回答的子问题"], "required_artifact_types": []},
+    "reference_answer": "Planner 判断问题是否复杂，把复合问题拆成可独立回答的子问题，并给出拆解理由。",
+    "category": "single_hop"
+  },
+  {
+    "id": "agent-02",
+    "query": "Coordinator 怎么分派任务？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["按领域和能力分派给对应的 Expert"], "required_artifact_types": []},
+    "reference_answer": "Coordinator 按领域和能力把子问题分派给对应的 Expert，协调并行执行，再把结果汇总给 Summary。",
+    "category": "process"
+  },
+  {
+    "id": "agent-03",
+    "query": "系统里有哪些 Expert？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["文档检索、代码分析、公式分析、概念解释、批判校验"], "required_artifact_types": []},
+    "reference_answer": "包括文档检索、代码分析、公式分析、概念解释、批判校验等，每个 Expert 只聚焦一类任务。",
+    "category": "single_hop"
+  },
+  {
+    "id": "agent-04",
+    "query": "Summary 负责什么？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["处理冲突、去重、补引用"], "required_artifact_types": []},
+    "reference_answer": "Summary 融合各 Expert 的回答，处理冲突、去重、补引用，做一致性校验后生成统一答案，不是简单拼接。",
+    "category": "single_hop"
+  },
+  {
+    "id": "agent-05",
+    "query": "简单问题在流水线里怎么处理？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["简单问题直接单 Agent 加 RAG 回答"], "required_artifact_types": []},
+    "reference_answer": "系统先判断问题复杂度，简单问题直接单 Agent 加 RAG 回答，跳过完整多智能体流程，减少调用和延迟。",
+    "category": "process"
+  },
+  {
+    "id": "agent-06",
+    "query": "多智能体系统怎么控制成本？",
+    "gold": {"document_name": "multi_agent.md", "anchors": ["简单问题跳过、并行执行、缓存和 token 预算"], "required_artifact_types": []},
+    "reference_answer": "靠简单问题跳过、并行执行、缓存和 token 预算控制成本，否则一次请求多次 LLM 调用会把成本推得很高。",
+    "category": "process"
+  },
+  {
+    "id": "system-01",
+    "query": "SSE 在系统里用在什么地方？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["用 SSE 把 Planner、检索、Expert、Summary 的阶段进度单向推给浏览器"], "required_artifact_types": []},
+    "reference_answer": "用 SSE 把 Planner、检索、Expert、Summary 的阶段进度单向推给浏览器；它走普通 HTTP，比 WebSocket 简单。",
+    "category": "single_hop"
+  },
+  {
+    "id": "system-02",
+    "query": "文档入库怎么保证幂等？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["先算文件哈希去重"], "required_artifact_types": []},
+    "reference_answer": "先算文件哈希去重，再按 document_id 删除旧 chunk 后重新写入，避免重复上传产生重复证据。",
+    "category": "process"
+  },
+  {
+    "id": "system-03",
+    "query": "CI 至少应该做哪三件事？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["语法检查、纯函数单测、评测回归"], "required_artifact_types": []},
+    "reference_answer": "语法检查、纯函数单测、评测回归；单测覆盖分块边界、RRF 排序、降级路径，评测回归对比基线并设置掉点阈值。",
+    "category": "process"
+  },
+  {
+    "id": "system-04",
+    "query": "上线前必须补哪些安全措施？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["补鉴权、上传大小与类型限制、PII 处理"], "required_artifact_types": []},
+    "reference_answer": "必须补鉴权、上传大小与类型限制、PII 处理；演示环境可以开放，生产环境不能默认无鉴权。",
+    "category": "boundary"
+  },
+  {
+    "id": "system-05",
+    "query": "什么时候应该跑黄金集？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["每次修改检索、分块或提示词，都应该跑同一份黄金集"], "required_artifact_types": []},
+    "reference_answer": "每次修改检索、分块或提示词，都应该跑同一份黄金集；没有回归门禁，优化很容易这次好了下次又坏了。",
+    "category": "process"
+  },
+  {
+    "id": "system-06",
+    "query": "上线检查包括哪些内容？",
+    "gold": {"document_name": "system_delivery.md", "anchors": ["依赖服务健康、索引与语料版本一致"], "required_artifact_types": []},
+    "reference_answer": "包括依赖服务健康、索引与语料版本一致、模型与配置可复现、慢查询告警可用、回滚方案明确。",
+    "category": "single_hop"
+  }
+]
